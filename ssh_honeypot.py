@@ -4,79 +4,87 @@ from logging.handlers import RotatingFileHandler
 import socket
 import paramiko
 import threading
-import os
+from pathlib import Path
 
-#consonants
+#constants
 logging_format = logging.Formatter('%(message)s')
-SSH_BANNER = "SSH-2.0-Cypher_1.0"
-host_key = paramiko.RSAKey(filename='server.key')
+SSH_BANNER = "SSH-2.0-Cyphny_1.0"
+
+BASE_DIR = Path(__file__).resolve().parent
+KEY_PATH = BASE_DIR/"server.key"
 
 #loggers & logging files
-LOG_DIR = "logs"
-os.makedirs(LOG_DIR, exist_ok=True)
+LOG_DIR = BASE_DIR/"logs"
+LOG_DIR.mkdir(exist_ok=True)
 
 funnel_logger = logging.getLogger('FunnelLogger')
 funnel_logger.setLevel(logging.INFO)
-funnel_handler = RotatingFileHandler(
-    os.path.join(LOG_DIR, "audits.log"),
-    maxBytes=1_000_000,
-    backupCount=5,
-    encoding="utf-8"
-)
-funnel_handler.setFormatter(logging_format)
-funnel_logger.addHandler(funnel_handler)
+
+if not funnel_logger.handlers:
+    funnel_handler = RotatingFileHandler(
+        LOG_DIR/"audits.log",
+        maxBytes=1_000_000,
+        backupCount=5,
+        encoding="utf-8"
+    )
+    funnel_handler.setFormatter(logging_format)
+    funnel_logger.addHandler(funnel_handler)
 
 creds_logger = logging.getLogger('CredsLogger')
 creds_logger.setLevel(logging.INFO)
-creds_handler = RotatingFileHandler(
-    os.path.join(LOG_DIR, "cmd_audits.log"),
-    maxBytes=1_000_000,
-    backupCount=5,
-    encoding="utf-8"
-)
-creds_handler.setFormatter(logging_format)
-creds_logger.addHandler(creds_handler)
+
+if not creds_logger.handlers:
+    creds_handler = RotatingFileHandler(
+        LOG_DIR/"cmd_audits.log",
+        maxBytes=1_000_000,
+        backupCount=5,
+        encoding="utf-8"
+    )
+    creds_handler.setFormatter(logging_format)
+    creds_logger.addHandler(creds_handler)
 
 #emulated shell
 def emulated_shell(channel, client_ip):
-    channel.send(b'corporate-jumpbox2$ ')
+    channel.send(b'corp-gateway$ ')
     command = b""
     while True:
         char = channel.recv(1)
         if not char:
             channel.close()
+            return
         command+= char
 
         if char==b'\r':
-            if command.strip() == b'exit':
-                response = b'\r\nGoodbye!\r\n'
-                channel.send(response)
+            current_command = command.strip()
+
+            if current_command == b"exit":
+                channel.send(b"\r\nGoodbye!\r\n")
                 channel.close()
                 break
 
-            elif command.strip() == b'pwd':
-                response = b'\r\n/usr/local\r\n'
+            elif current_command == b"pwd":
+                response = b"\r\n/usr/local\r\n"
 
-            elif command.strip() == b'whoami':
-                response = b'\r\ncorpuser1\r\n'
+            elif current_command == b"whoami":
+                response = b"\r\nsvc-deploy\r\n"
 
-            elif command.strip() == b'ls':
-                response = b'\r\njumpbox1.conf\r\n'
+            elif current_command == b"ls":
+                response = b'\r\ngateway.conf\r\n'
 
-            elif command.strip() == b'cat jumpbox1.conf':
-                response = b'\r\nGo to deeboodah.com\r\n'
+            elif current_command == b'cat gateway.conf':
+                response = b"\r\nGo to https://pointerpointer.com/\r\n"
 
             else:
-                response = b'\r\n' + command.strip() + b'\r\n'
+                response = b"\r\n" + current_command + b"\r\n"
 
             funnel_logger.info(
-                f"Command '{command.strip().decode(errors='replace')}' executed by {client_ip}"
+                f"Command '{current_command.decode(errors='replace')}' "
+                f"executed by {client_ip}"
             )
 
             channel.send(response)
-            channel.send(b'corporate-jumpbox2$ ')
-            command = b''
-
+            channel.send(b'corp-gateway$ ')
+            command = b""
 
 
 #SSH server + sockets
@@ -87,25 +95,29 @@ class Server(paramiko.ServerInterface):
         self.client_ip = client_ip
         self.input_username = input_username
         self.input_password = input_password
+        self.exec_command = None
 
-    def check_channel_request(self, kind, chanid)-> int:
+    def check_channel_request(self, kind, chanid):
         if(kind=='session'):
             return paramiko.OPEN_SUCCEEDED
+        return paramiko.OPEN_FAILED_ADMINISTRATIVELY_PROHIBITED
 
     def get_allowed_auths(self, username):
         return "password"
 
     def check_auth_password(self, username, password):
-        funnel_logger.info(f"Client {self.client_ip} attempted connection with "+f"username: {username}," +f"password: {password}")
-        creds_logger.info(f"{self.client_ip}, {username}, {password}")
+        funnel_logger.info(
+            f"Authentication attempt from {self.client_ip}, "
+            f"username: {username}"
+        )
+        creds_logger.info(f"{self.client_ip}, {username}")
 
         if self.input_username is not None and self.input_password is not None:
             if username== self.input_username and password== self.input_password:
                 return paramiko.AUTH_SUCCESSFUL
-            else:
-                return paramiko.AUTH_FAILED
-        else:
-            return paramiko.AUTH_SUCCESSFUL
+            
+            return paramiko.AUTH_FAILED
+        return paramiko.AUTH_SUCCESSFUL
 
     def check_channel_shell_request(self, channel):
         self.event.set()
@@ -115,12 +127,21 @@ class Server(paramiko.ServerInterface):
         return True
 
     def check_channel_exec_request(self, channel, command):
-        command = str(command)
+        self.exec_command = command.decode(errors="replace")
+
+        funnel_logger.info(
+            f"Exec command '{self.exec_command}' requested by {self.client_ip}"
+        )
+
+        self.event.set()
         return True
 
-def client_handle(client, addr, username, password):
+def client_handle(client, addr, username, password, host_key):
     client_ip = addr[0]
     print(f"{client_ip} has connected to the server.")
+
+    transport = None
+    channel = None
 
     try:
         transport = paramiko.Transport(client)
@@ -132,39 +153,71 @@ def client_handle(client, addr, username, password):
 
         channel = transport.accept(100)
         if channel is None:
-            print("No channel was opened.")
+            print(f"No channel was opened by {client_ip}.")
+            return
 
-        standard_banner = "Welcome to Ubuntu 22.04 LTS (Cypher Cat)!\r\n\r\n"
-        channel.send(standard_banner)
-        emulated_shell(channel, client_ip=client_ip)
+        if not server.event.wait(10):
+            print(f"No shell or exec request received from {client_ip}.")
+            return
+
+        if server.exec_command is not None:
+            command = server.exec_command.strip()
+
+            responses = {
+                "pwd": "/usr/local",
+                "whoami": "svc-deploy",
+                "ls": "gateway.conf",
+                "cat gateway.conf": "Go to https://pointerpointer.com/"
+            }
+
+            response = responses.get(command, f"Command not found: {command}")
+
+            channel.send((response + "\r\n").encode())
+            channel.close()
+
+        else:
+            standard_banner = (b"Welcome to Ubuntu 22.04 LTS (Cypher Cat)!\r\n\r\n")
+            channel.send(standard_banner)
+            emulated_shell(channel, client_ip)
 
     except Exception as error:
         print(error)
         print("!!! Error !!!")
 
     finally:
-        try:
+        if channel is not None:
+            channel.close()
+        if transport is not None:
             transport.close()
-        except Exception as error:
-            print(error)
-            print('!!! Error !!!')
         client.close()
 
-#provision SSH-based honeypot
-def honeypot(address, port, username, password):
+#SSH-based honeypot
+def honeypot(address, port, username=None, password=None):
+    if not KEY_PATH.exists():
+        raise FileNotFoundError(
+            f"SSH host key not found: {KEY_PATH}"
+        )
+
+    host_key = paramiko.RSAKey.from_private_key_file(str(KEY_PATH))
+
     socks = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     socks.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    socks.bind((address, port))
 
-    socks.listen(100)
-    print(f"SSH server is listening on port {port}.")
+    try:
+        socks.bind((address, port))
+        socks.listen(100)
 
-    while True:
-        try:
+        print(f"SSH server is listening on {address}:{port}.")
+
+        while True:
             client, addr = socks.accept()
-            ssh_honeypot_thread = threading.Thread(target=client_handle, args=(client, addr, username, password))
-            ssh_honeypot_thread.start()  
-        except Exception as error:
-            print(error)
 
-honeypot("127.0.0.1", 2223, username=None, password=None)
+            ssh_honeypot_thread = threading.Thread(
+                target=client_handle,
+                args=(client, addr, username, password, host_key),
+                daemon=True
+            )
+            ssh_honeypot_thread.start()
+
+    finally:
+        socks.close()
