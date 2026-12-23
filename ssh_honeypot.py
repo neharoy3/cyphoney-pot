@@ -309,6 +309,17 @@ def client_handle(client, addr, username, password, host_key):
         transport.start_server(server=server)
 
         channel = transport.accept(100)
+
+        #capture SSH client identification
+        client_banner = transport.remote_version or "Unknown"
+
+        funnel_logger.info(
+            f"SSH client identified | "
+            f"Session ID: {session_id} | "
+            f"IP: {client_ip} | "
+            f"Client banner: {client_banner!r}"
+        )
+
         if channel is None:
             funnel_logger.info(
                 f"No channel opened | "
