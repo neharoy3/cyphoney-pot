@@ -14,7 +14,7 @@ env/
 .env.*
 !.env.example
 
-# SSH private/public keys
+# SSH keys
 *.key
 *.pem
 *.pub
@@ -28,11 +28,11 @@ logs/*
 .vscode/
 .idea/
 
-# OS generated files
+# OS files
 .DS_Store
 Thumbs.db
 
-# Test and coverage artifacts
+# Testing and coverage
 .pytest_cache/
 .coverage
 htmlcov/
