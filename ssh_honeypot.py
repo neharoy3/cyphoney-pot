@@ -7,7 +7,10 @@ import threading
 from pathlib import Path
 
 #constants
-logging_format = logging.Formatter('%(message)s')
+logging_format = logging.Formatter(
+    '%(asctime)s | %(levelname)s | %(message)s',
+    datefmt='%Y-%m-%d %H:%M:%S'
+)
 SSH_BANNER = "SSH-2.0-Cyphny_1.0"
 MAX_CONNECTIONS = 50
 connection_semaphore = threading.BoundedSemaphore(MAX_CONNECTIONS)
@@ -23,6 +26,7 @@ LOG_DIR.mkdir(exist_ok=True)
 
 funnel_logger = logging.getLogger('FunnelLogger')
 funnel_logger.setLevel(logging.INFO)
+funnel_logger.propagate = False
 
 if not funnel_logger.handlers:
     funnel_handler = RotatingFileHandler(
@@ -34,18 +38,19 @@ if not funnel_logger.handlers:
     funnel_handler.setFormatter(logging_format)
     funnel_logger.addHandler(funnel_handler)
 
-creds_logger = logging.getLogger('CredsLogger')
-creds_logger.setLevel(logging.INFO)
+cmd_logger = logging.getLogger('CommandLogger')
+cmd_logger.setLevel(logging.INFO)
+cmd_logger.propagate = False
 
-if not creds_logger.handlers:
-    creds_handler = RotatingFileHandler(
+if not cmd_logger.handlers:
+    cmd_handler = RotatingFileHandler(
         LOG_DIR/"cmd_audits.log",
         maxBytes=1_000_000,
         backupCount=5,
         encoding="utf-8"
     )
-    creds_handler.setFormatter(logging_format)
-    creds_logger.addHandler(creds_handler)
+    cmd_handler.setFormatter(logging_format)
+    cmd_logger.addHandler(cmd_handler)
 
 #paramiko logger
 paramiko_logger = logging.getLogger("paramiko")
@@ -120,6 +125,11 @@ def emulated_shell(channel, client_ip):
             previous_cr = (char == b'\r')
             current_command = command.strip()
 
+            cmd_logger.info(
+                f"Command: {current_command.decode(errors='replace')!r} | "
+                f"Source IP: {client_ip}"
+            )
+
             if current_command == b"exit":
                 channel.send(b"\r\nGoodbye!\r\n")
                 channel.close()
@@ -132,11 +142,6 @@ def emulated_shell(channel, client_ip):
                 response = command_text
 
             response = response.encode()
-
-            funnel_logger.info(
-                f"Command '{current_command.decode(errors='replace')}' "
-                f"executed by {client_ip}"
-            )
 
             channel.send(b"\r\n" + response + b"\r\n")
             channel.send(b'corp-gateway$ ')
@@ -187,18 +192,26 @@ class Server(paramiko.ServerInterface):
         return "password"
 
     def check_auth_password(self, username, password):
-        funnel_logger.info(
-            f"Authentication attempt from {self.client_ip}, "
-            f"username: {username}"
+        authenticated = (
+            self.input_username is None
+            or (
+                username == self.input_username
+                and password == self.input_password
+            )
         )
-        creds_logger.info(f"{self.client_ip}, {username}")
 
-        if self.input_username is not None and self.input_password is not None:
-            if username== self.input_username and password== self.input_password:
-                return paramiko.AUTH_SUCCESSFUL
-            
-            return paramiko.AUTH_FAILED
-        return paramiko.AUTH_SUCCESSFUL
+        funnel_logger.info(
+            f"Authentication attempt | "
+            f"IP: {self.client_ip} | "
+            f"Username: {username!r} | "
+            f"Result: {'SUCCESS' if authenticated else 'FAILED'}"
+        )
+
+        return (
+            paramiko.AUTH_SUCCESSFUL
+            if authenticated
+            else paramiko.AUTH_FAILED
+        )
 
     def check_channel_shell_request(self, channel):
         self.event.set()
@@ -210,8 +223,10 @@ class Server(paramiko.ServerInterface):
     def check_channel_exec_request(self, channel, command):
         self.exec_command = command.decode(errors="replace")
 
-        funnel_logger.info(
-            f"Exec command '{self.exec_command}' requested by {self.client_ip}"
+        cmd_logger.info(
+            f"Command: {self.exec_command!r} | "
+            f"Source IP: {self.client_ip} | "
+            f"Execution type: direct"
         )
 
         self.event.set()
