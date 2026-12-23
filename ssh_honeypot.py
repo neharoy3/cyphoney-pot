@@ -201,6 +201,7 @@ class Server(paramiko.ServerInterface):
         return "password"
 
     def check_auth_password(self, username, password):
+
         authenticated = (
             self.input_username is None
             or (
@@ -209,10 +210,14 @@ class Server(paramiko.ServerInterface):
             )
         )
 
+        logged_username = username[:256]
+        username_truncated = len(username)>256
+
         funnel_logger.info(
             f"Authentication attempt | "
             f"IP: {self.client_ip} | "
-            f"Username: {username!r} | "
+            f"Username: {logged_username!r} | "
+            f"Username truncated: {username_truncated} | "
             f"Result: {'SUCCESS' if authenticated else 'FAILED'}"
         )
 
