@@ -43,6 +43,17 @@ if not creds_logger.handlers:
     creds_handler.setFormatter(logging_format)
     creds_logger.addHandler(creds_handler)
 
+#command handler
+def handle_command(command):
+    responses = {
+        "pwd": "/usr/local",
+        "whoami": "svc-deploy",
+        "ls": "gateway.conf",
+        "cat gateway.conf": "Go to https://pointerpointer.com/"
+    }
+
+    return responses.get(command)
+
 #emulated shell
 def emulated_shell(channel, client_ip):
     channel.send(b'corp-gateway$ ')
@@ -76,20 +87,13 @@ def emulated_shell(channel, client_ip):
                 channel.close()
                 return
 
-            elif current_command == b"pwd":
-                response = b"/usr/local"
+            command_text = current_command.decode(errors="replace")
+            response = handle_command(command_text)
 
-            elif current_command == b"whoami":
-                response = b"svc-deploy"
+            if response is None:
+                response = command_text
 
-            elif current_command == b"ls":
-                response = b"gateway.conf"
-
-            elif current_command == b"cat gateway.conf":
-                response = b"Go to https://pointerpointer.com/"
-
-            else:
-                response = current_command
+            response = response.encode()
 
             funnel_logger.info(
                 f"Command '{current_command.decode(errors='replace')}' "
@@ -195,14 +199,10 @@ def client_handle(client, addr, username, password, host_key):
         if server.exec_command is not None:
             command = server.exec_command.strip()
 
-            responses = {
-                "pwd": "/usr/local",
-                "whoami": "svc-deploy",
-                "ls": "gateway.conf",
-                "cat gateway.conf": "Go to https://pointerpointer.com/"
-            }
+            response = handle_command(command)
 
-            response = responses.get(command, f"Command not found: {command}")
+            if response is None:
+                response = f"Command not found: {command}"
 
             channel.send((response + "\r\n").encode())
             channel.close()
