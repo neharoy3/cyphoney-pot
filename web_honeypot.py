@@ -1,11 +1,13 @@
 #libraries
 import logging
 from logging.handlers import RotatingFileHandler
-from flask import Flask, render_template, request, redirect
+from flask import Flask, render_template, request, redirect, g
 from pathlib import Path
 from werkzeug.exceptions import HTTPException
 import os
 import json
+import time
+import uuid
 
 BASE_DIR = Path(__file__).resolve().parent
 os.umask(0o077)
@@ -78,6 +80,9 @@ def web_honeypot(input_username=None, input_password=None):
     #log every incoming HTTP request and capture its parameters
     @app.before_request
     def log_http_request():
+        g.request_id = str(uuid.uuid4())
+        g.request_start_time = time.perf_counter()
+
         query_params = request.args.to_dict(flat=False)
         form_data = request.form.to_dict(flat=False)
 
@@ -102,6 +107,7 @@ def web_honeypot(input_username=None, input_password=None):
 
         funnel_logger.info(
             f"HTTP request received | "
+            f"Request ID: {g.request_id} | "
             f"IP: {request.remote_addr} | "
             f"Method: {request.method} | "
             f"Path: {request.path} | "
@@ -121,6 +127,35 @@ def web_honeypot(input_username=None, input_password=None):
 
         if 300<= response.status_code< 400:
             response.headers["X-Redirect-By"] = "WordPress"
+
+        #calc req processing time
+        duration = (
+            time.perf_counter()-g.request_start_time
+        )*1000
+
+        #capture client metadata
+        user_agent = request.headers.get('User-Agent', 'Unknown')
+        referer = request.headers.get('Referer', 'Unknown')
+        content_type = request.content_type or 'Unknown'
+        content_length = request.content_length or 0
+
+        #limit metadata field len
+        user_agent = user_agent[:512].replace('\n','').replace('\r','')
+        referer = referer[:512].replace('\n','').replace('\r','')
+
+        funnel_logger.info(
+            f"HTTP response sent | "
+            f"Request ID: {getattr(g, 'request_id', 'Unknown')} | "
+            f"IP: {request.remote_addr} | "
+            f"Method: {request.method} | "
+            f"Path: {request.path} | "
+            f"Status: {response.status_code} | "
+            f"User-Agent: {user_agent!r} | "
+            f"Referer: {referer!r} | "
+            f"Content-Type: {content_type} | "
+            f"Request Content-Length: {content_length} | "
+            f"Duration: {duration:.2f} ms"
+        )
 
         return response
 
