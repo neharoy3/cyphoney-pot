@@ -32,7 +32,7 @@ if not funnel_logger.handlers:
 
 #HTTP error logger
 http_error_logger = logging.getLogger('HTTPErrorLogger')
-http_error_logger.setLevel(logging.ERROR)
+http_error_logger.setLevel(logging.WARNING)
 http_error_logger.propagate = False
 
 if not http_error_logger.handlers:
@@ -61,6 +61,7 @@ VALID_CREDENTIALS = {
 #baseline honeypot
 def web_honeypot(input_username=None, input_password=None):
     app = Flask(__name__)
+    app.config['MAX_CONTENT_LENGTH'] = 1*1024*1024  #1 MB
     valid_credentials = VALID_CREDENTIALS.copy()
 
     if input_username is not None and input_password is not None:
@@ -132,6 +133,19 @@ def web_honeypot(input_username=None, input_password=None):
         
         http_error_logger.exception(f"HTTP application error")
         return "Internal Server Error", 500
+
+    @app.errorhandler(413)
+    def handle_large_request(error):
+        ip_address = request.remote_addr
+        content_length = request.content_length
+
+        http_error_logger.warning(
+            f"Request too large | "
+            f"IP: {ip_address} | "
+            f"Content-Length: {content_length}"
+        )
+
+        return "Request Entity Too Large", 413
 
     return app
     
