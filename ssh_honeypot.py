@@ -6,6 +6,7 @@ import paramiko
 import threading
 from pathlib import Path
 import os
+import uuid
 
 #constants
 logging_format = logging.Formatter(
@@ -87,7 +88,7 @@ def handle_command(command):
     return responses.get(command)
 
 #emulated shell
-def emulated_shell(channel, client_ip):
+def emulated_shell(channel, client_ip, session_id):
     channel.settimeout(IDLE_TIMEOUT)
     channel.send(b'corp-gateway$ ')
     command = b""
@@ -99,7 +100,9 @@ def emulated_shell(channel, client_ip):
             char = channel.recv(1)
         except socket.timeout:
             funnel_logger.info(
-                f"Idle connection timed out for {client_ip}"
+                f"Idle connection timed out | "
+                f"Session ID: {session_id} | "
+                f"IP: {client_ip}"
             )
             channel.send(b"\r\nSession timed out due to inactivity.\r\n")
             channel.close()
@@ -134,6 +137,7 @@ def emulated_shell(channel, client_ip):
             current_command = command.strip()
 
             cmd_logger.info(
+                f"Session ID: {session_id} | "
                 f"Command: {current_command.decode(errors='replace')!r} | "
                 f"Source IP: {client_ip}"
             )
@@ -181,12 +185,13 @@ def emulated_shell(channel, client_ip):
 #SSH server + sockets
 class Server(paramiko.ServerInterface):
 
-    def __init__(self, client_ip, input_username=None, input_password=None):
+    def __init__(self, client_ip, input_username=None, input_password=None, session_id=None):
         if(input_username is None)!=(input_password is None):
             raise ValueError("Username and password must be provided together")
         
         self.event = threading.Event()
         self.client_ip = client_ip
+        self.session_id = session_id
         self.input_username = input_username
         self.input_password = input_password
         self.exec_command = None
@@ -215,6 +220,7 @@ class Server(paramiko.ServerInterface):
 
         funnel_logger.info(
             f"Authentication attempt | "
+            f"Session ID: {self.session_id} | "
             f"IP: {self.client_ip} | "
             f"Username: {logged_username!r} | "
             f"Username truncated: {len(username) > 256} | "
@@ -243,6 +249,7 @@ class Server(paramiko.ServerInterface):
             cmd_logger.warning(
                 f"Rejected oversized direct command | "
                 f"Length: {len(command)} bytes | "
+                f"Session ID: {self.session_id} | "
                 f"Source IP: {self.client_ip}"
             )
 
@@ -252,6 +259,7 @@ class Server(paramiko.ServerInterface):
         self.exec_command = command.decode(errors="replace")
 
         cmd_logger.info(
+            f"Session ID: {self.session_id} | "
             f"Command: {self.exec_command!r} | "
             f"Source IP: {self.client_ip} | "
             f"Execution type: direct"
@@ -260,10 +268,16 @@ class Server(paramiko.ServerInterface):
         self.event.set()
         return True
 
+#client handle
 def client_handle(client, addr, username, password, host_key):
     client_ip = addr[0]
+    session_id = str(uuid.uuid4())
     print(f"[+] SSH connection from {client_ip}")
-    funnel_logger.info(f"{client_ip} connected to SSH server")
+    funnel_logger.info(
+        f"SSH connection established | "
+        f"Session ID: {session_id} | "
+        f"IP: {client_ip}"
+    )
 
     transport = None
     channel = None
@@ -272,19 +286,26 @@ def client_handle(client, addr, username, password, host_key):
         client.settimeout(30)
         transport = paramiko.Transport(client)
         transport.local_version = SSH_BANNER
-        server = Server(client_ip=client_ip, input_username=username, input_password=password)
+        server = Server(client_ip=client_ip, input_username=username, input_password=password, session_id=session_id)
 
         transport.add_server_key(host_key)
         transport.start_server(server=server)
 
         channel = transport.accept(100)
         if channel is None:
-            funnel_logger.info(f"No channel opened by {client_ip}")
+            funnel_logger.info(
+                f"No channel opened | "
+                f"Session ID: {session_id} | "
+                f"IP: {client_ip}"
+            )
             return
 
         if not server.event.wait(10):
             funnel_logger.info(
-            f"No shell or exec request received from {client_ip}")
+                f"No shell or exec request received | "
+                f"Session ID: {session_id} | "
+                f"IP: {client_ip}"
+            )
             return
 
         if server.exec_rejected:
@@ -305,19 +326,27 @@ def client_handle(client, addr, username, password, host_key):
         else:
             standard_banner = (b"Welcome to Ubuntu 22.04 LTS (Cypher Cat)!\r\n\r\n")
             channel.send(standard_banner)
-            emulated_shell(channel, client_ip)
+            emulated_shell(channel, client_ip, session_id)
 
     except (paramiko.SSHException, OSError) as error:
         funnel_logger.info(
+            f"SSH error | Session ID: {session_id} | "
             f"SSH connection ended for {client_ip}: {error!r}"
         )
 
     except Exception:
         funnel_logger.exception(
+            f"SSH error | Session ID: {session_id} | "
             f"Unexpected error while handling {client_ip}"
         )
 
     finally:
+        funnel_logger.info(
+            f"SSH connection closed | "
+            f"Session ID: {session_id} | "
+            f"IP: {client_ip}"
+        )
+
         if channel is not None:
             channel.close()
         if transport is not None:
