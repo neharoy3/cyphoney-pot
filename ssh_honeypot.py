@@ -11,6 +11,8 @@ logging_format = logging.Formatter('%(message)s')
 SSH_BANNER = "SSH-2.0-Cyphny_1.0"
 MAX_CONNECTIONS = 50
 connection_semaphore = threading.BoundedSemaphore(MAX_CONNECTIONS)
+MAX_COMMAND_LENGTH = 1024
+IDLE_TIMEOUT = 300
 
 BASE_DIR = Path(__file__).resolve().parent
 KEY_PATH = BASE_DIR/"server.key"
@@ -45,6 +47,21 @@ if not creds_logger.handlers:
     creds_handler.setFormatter(logging_format)
     creds_logger.addHandler(creds_handler)
 
+#paramiko logger
+paramiko_logger = logging.getLogger("paramiko")
+paramiko_logger.setLevel(logging.WARNING)
+paramiko_logger.propagate = False
+
+if not paramiko_logger.handlers:
+    paramiko_handler = RotatingFileHandler(
+        LOG_DIR/"ssh_errors.log",
+        maxBytes=1_000_000,
+        backupCount=5,
+        encoding="utf-8"
+    )
+    paramiko_handler.setFormatter(logging_format)
+    paramiko_logger.addHandler(paramiko_handler)
+
 #command handler
 def handle_command(command):
     responses = {
@@ -58,18 +75,30 @@ def handle_command(command):
 
 #emulated shell
 def emulated_shell(channel, client_ip):
+    channel.settimeout(IDLE_TIMEOUT)
     channel.send(b'corp-gateway$ ')
     command = b""
     previous_cr = False
+    discard_input = False
 
     while True:
-        char = channel.recv(1)
+        try:
+            char = channel.recv(1)
+        except socket.timeout:
+            funnel_logger.info(
+                f"Idle connection timed out for {client_ip}"
+            )
+            channel.send(b"\r\nSession timed out due to inactivity.\r\n")
+            channel.close()
+            return
+        
         if not char:
             channel.close()
             return
 
         #handle ctrl+c
         if char==b'\x03':
+            discard_input = False
             command = b""
             channel.send(b'^C\r\ncorp-gateway$ ')
             previous_cr = False
@@ -77,6 +106,13 @@ def emulated_shell(channel, client_ip):
 
         #handle enter (CR or LF)
         if char in (b'\r', b'\n'):
+            if discard_input:
+                discard_input = False
+                command = b""
+                previous_cr = (char == b'\r')
+                channel.send(b'\r\ncorp-gateway$ ')
+                continue
+
             if char == b'\n' and previous_cr:
                 previous_cr = False
                 continue
@@ -118,8 +154,15 @@ def emulated_shell(channel, client_ip):
 
         #echo printable chars
         if char>= b' ' and char<= b'~':
-            command+= char
-            channel.send(char)
+            if discard_input:
+                continue
+            if len(command)<MAX_COMMAND_LENGTH:
+                command+= char
+                channel.send(char)
+            else:
+                channel.send(b'\r\nInput too long. Command discarded.\r\n')
+                command = b""
+                discard_input = True
 
 
 #SSH server + sockets
@@ -176,7 +219,8 @@ class Server(paramiko.ServerInterface):
 
 def client_handle(client, addr, username, password, host_key):
     client_ip = addr[0]
-    print(f"{client_ip} has connected to the server.")
+    print(f"[+] SSH connection from {client_ip}")
+    funnel_logger.info(f"{client_ip} connected to SSH server")
 
     transport = None
     channel = None
@@ -192,15 +236,20 @@ def client_handle(client, addr, username, password, host_key):
 
         channel = transport.accept(100)
         if channel is None:
-            print(f"No channel was opened by {client_ip}.")
+            funnel_logger.info(f"No channel opened by {client_ip}")
             return
 
         if not server.event.wait(10):
-            print(f"No shell or exec request received from {client_ip}.")
+            funnel_logger.info(
+            f"No shell or exec request received from {client_ip}")
             return
 
         if server.exec_command is not None:
             command = server.exec_command.strip()
+
+            if len(command)>MAX_COMMAND_LENGTH:
+                channel.send(b"Input too long. Command discarded.\r\n")
+                return
 
             response = handle_command(command)
 
@@ -215,9 +264,15 @@ def client_handle(client, addr, username, password, host_key):
             channel.send(standard_banner)
             emulated_shell(channel, client_ip)
 
-    except Exception as error:
-        print(error)
-        print("!!! Error !!!")
+    except (paramiko.SSHException, OSError) as error:
+        funnel_logger.info(
+            f"SSH connection ended for {client_ip}: {error}"
+        )
+
+    except Exception:
+        funnel_logger.exception(
+            f"Unexpected error while handling {client_ip}"
+        )
 
     finally:
         if channel is not None:
@@ -250,7 +305,7 @@ def honeypot(address, port, username=None, password=None):
 
             #check available connection slots
             if not connection_semaphore.acquire(blocking=False):
-                print(f"Connection limit reached. Rejecting {addr[0]}.")
+                funnel_logger.warning(f"Connection limit reached. Rejected {addr[0]}")
                 client.close()
                 continue
 
