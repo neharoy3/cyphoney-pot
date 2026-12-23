@@ -91,6 +91,9 @@ def emulated_shell(channel, client_ip):
 class Server(paramiko.ServerInterface):
 
     def __init__(self, client_ip, input_username=None, input_password=None):
+        if(input_username is None)!=(input_password is None):
+            raise ValueError("Username and password must be provided together")
+        
         self.event = threading.Event()
         self.client_ip = client_ip
         self.input_username = input_username

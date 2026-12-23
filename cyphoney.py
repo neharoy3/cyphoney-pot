@@ -5,7 +5,7 @@ from web_honeypot import run_web_honeypot
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Cyphny - SSH and HTTP Honeypot"
+        description="cyphoney-pot - SSH and HTTP Honeypot"
     )
 
     parser.add_argument(
@@ -30,10 +30,16 @@ def main():
 
     args = parser.parse_args()
 
+    #credential val
+    if(args.username is None)!=(args.password is None):
+        parser.error("Username and password must be provided together")
+    if args.username == "" or args.password == "":
+        parser.error("Username and password cannot be empty")
+
     try:
         if args.ssh:
             port = args.port if args.port is not None else 2223
-            print("[-] Starting Cyphny SSH Honeypot...")
+            print("[-] Starting SSH cyphoney-pot...")
             honeypot(
                 args.address,
                 port,
@@ -43,14 +49,14 @@ def main():
 
         elif args.http:
             port = args.port if args.port is not None else 5000
-            username = args.username or "admin"
-            password = args.password or "password"
+            username = args.username if args.username is not None else "admin"
+            password = args.password if args.password is not None else "password"
 
-            print("[-] Starting Cyphny HTTP Honeypot...")
+            print("[-] Starting HTTP cyphoney-pot...")
             run_web_honeypot(port, username, password, args.address)
 
     except KeyboardInterrupt:
-        print("\n[!] Shutting down Cyphny.")
+        print("\n[!] Shutting down cyphoney-pot")
 
     except OSError as error:
         print(f"[!] Network error: {error}")
