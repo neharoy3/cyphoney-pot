@@ -88,7 +88,10 @@ def handle_command(command):
     return responses.get(command)
 
 #emulated shell
-def emulated_shell(channel, client_ip, session_id):
+def emulated_shell(channel, server):
+    client_ip = server.client_ip
+    session_id = server.session_id
+
     channel.settimeout(IDLE_TIMEOUT)
     channel.send(b'corp-gateway$ ')
     command = b""
@@ -136,11 +139,16 @@ def emulated_shell(channel, client_ip, session_id):
             previous_cr = (char == b'\r')
             current_command = command.strip()
 
-            cmd_logger.info(
-                f"Session ID: {session_id} | "
-                f"Command: {current_command.decode(errors='replace')!r} | "
-                f"Source IP: {client_ip}"
-            )
+            if current_command:
+                sequence = server.next_command_sequence()
+
+                cmd_logger.info(
+                    f"Session ID: {session_id} | "
+                    f"Sequence: {sequence} | "
+                    f"Command: {current_command.decode(errors='replace')!r} | "
+                    f"Source IP: {client_ip} | "
+                    f"Execution type: interactive"
+                )
 
             if current_command == b"exit":
                 channel.send(b"\r\nGoodbye!\r\n")
@@ -196,6 +204,11 @@ class Server(paramiko.ServerInterface):
         self.input_password = input_password
         self.exec_command = None
         self.exec_rejected = False
+        self.command_sequence = 0
+
+    def next_command_sequence(self):
+        self.command_sequence+=1
+        return self.command_sequence
 
     def check_channel_request(self, kind, chanid):
         if(kind=='session'):
@@ -245,11 +258,13 @@ class Server(paramiko.ServerInterface):
     def check_channel_exec_request(self, channel, command):
         if len(command)>MAX_COMMAND_LENGTH:
             self.exec_rejected = True
+            sequence = self.next_command_sequence()
 
             cmd_logger.warning(
+                f"Session ID: {self.session_id} | "
+                f"Sequence: {sequence} | "
                 f"Rejected oversized direct command | "
                 f"Length: {len(command)} bytes | "
-                f"Session ID: {self.session_id} | "
                 f"Source IP: {self.client_ip}"
             )
 
@@ -257,9 +272,11 @@ class Server(paramiko.ServerInterface):
             return True
 
         self.exec_command = command.decode(errors="replace")
+        sequence = self.next_command_sequence()
 
         cmd_logger.info(
             f"Session ID: {self.session_id} | "
+            f"Sequence: {sequence} | "
             f"Command: {self.exec_command!r} | "
             f"Source IP: {self.client_ip} | "
             f"Execution type: direct"
@@ -326,7 +343,7 @@ def client_handle(client, addr, username, password, host_key):
         else:
             standard_banner = (b"Welcome to Ubuntu 22.04 LTS (Cypher Cat)!\r\n\r\n")
             channel.send(standard_banner)
-            emulated_shell(channel, client_ip, session_id)
+            emulated_shell(channel, server)
 
     except (paramiko.SSHException, OSError) as error:
         funnel_logger.info(
