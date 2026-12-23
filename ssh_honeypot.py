@@ -211,13 +211,15 @@ class Server(paramiko.ServerInterface):
         )
 
         logged_username = username[:256]
-        username_truncated = len(username)>256
+        logged_password = password[:256]
 
         funnel_logger.info(
             f"Authentication attempt | "
             f"IP: {self.client_ip} | "
             f"Username: {logged_username!r} | "
-            f"Username truncated: {username_truncated} | "
+            f"Username truncated: {len(username) > 256} | "
+            f"Password: {logged_password!r} | "
+            f"Password truncated: {len(password) > 256} | "
             f"Result: {'SUCCESS' if authenticated else 'FAILED'}"
         )
 
