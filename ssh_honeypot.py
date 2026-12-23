@@ -9,6 +9,8 @@ from pathlib import Path
 #constants
 logging_format = logging.Formatter('%(message)s')
 SSH_BANNER = "SSH-2.0-Cyphny_1.0"
+MAX_CONNECTIONS = 50
+connection_semaphore = threading.BoundedSemaphore(MAX_CONNECTIONS)
 
 BASE_DIR = Path(__file__).resolve().parent
 KEY_PATH = BASE_DIR/"server.key"
@@ -180,6 +182,7 @@ def client_handle(client, addr, username, password, host_key):
     channel = None
 
     try:
+        client.settimeout(30)
         transport = paramiko.Transport(client)
         transport.local_version = SSH_BANNER
         server = Server(client_ip=client_ip, input_username=username, input_password=password)
@@ -222,6 +225,7 @@ def client_handle(client, addr, username, password, host_key):
         if transport is not None:
             transport.close()
         client.close()
+        connection_semaphore.release()
 
 #SSH-based honeypot
 def honeypot(address, port, username=None, password=None):
@@ -244,12 +248,24 @@ def honeypot(address, port, username=None, password=None):
         while True:
             client, addr = socks.accept()
 
+            #check available connection slots
+            if not connection_semaphore.acquire(blocking=False):
+                print(f"Connection limit reached. Rejecting {addr[0]}.")
+                client.close()
+                continue
+
             ssh_honeypot_thread = threading.Thread(
                 target=client_handle,
                 args=(client, addr, username, password, host_key),
                 daemon=True
             )
-            ssh_honeypot_thread.start()
+
+            try:
+                ssh_honeypot_thread.start()
+            except Exception:
+                connection_semaphore.release()
+                client.close()
+                raise
 
     finally:
         socks.close()
