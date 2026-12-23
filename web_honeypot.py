@@ -4,10 +4,13 @@ from logging.handlers import RotatingFileHandler
 from flask import Flask, render_template, request, redirect
 from pathlib import Path
 from werkzeug.exceptions import HTTPException
+import os
 
 BASE_DIR = Path(__file__).resolve().parent
+os.umask(0o077)
 LOG_DIR = BASE_DIR/"logs"
-LOG_DIR.mkdir(exist_ok=True)
+LOG_DIR.mkdir(mode=0o700, exist_ok=True)
+LOG_DIR.chmod(0o700) #accessible only to the owner
 
 #logging format
 logging_format = logging.Formatter(
@@ -28,6 +31,7 @@ if not funnel_logger.handlers:
         encoding="utf-8"
     )
     funnel_handler.setFormatter(logging_format)
+    Path(funnel_handler.baseFilename).chmod(0o600)
     funnel_logger.addHandler(funnel_handler)
 
 #HTTP error logger
@@ -43,6 +47,7 @@ if not http_error_logger.handlers:
         encoding="utf-8"
     )
     error_handler.setFormatter(logging_format)
+    Path(error_handler.baseFilename).chmod(0o600)
     http_error_logger.addHandler(error_handler)
 
 VALID_CREDENTIALS = {

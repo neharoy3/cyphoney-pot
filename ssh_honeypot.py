@@ -5,6 +5,7 @@ import socket
 import paramiko
 import threading
 from pathlib import Path
+import os
 
 #constants
 logging_format = logging.Formatter(
@@ -18,11 +19,15 @@ MAX_COMMAND_LENGTH = 1024
 IDLE_TIMEOUT = 300
 
 BASE_DIR = Path(__file__).resolve().parent
+
+os.umask(0o077)
+
 KEY_PATH = BASE_DIR/"server.key"
 
 #loggers & logging files
 LOG_DIR = BASE_DIR/"logs"
-LOG_DIR.mkdir(exist_ok=True)
+LOG_DIR.mkdir(mode=0o700, exist_ok=True)
+LOG_DIR.chmod(0o700)
 
 funnel_logger = logging.getLogger('FunnelLogger')
 funnel_logger.setLevel(logging.INFO)
@@ -36,6 +41,7 @@ if not funnel_logger.handlers:
         encoding="utf-8"
     )
     funnel_handler.setFormatter(logging_format)
+    Path(funnel_handler.baseFilename).chmod(0o600)
     funnel_logger.addHandler(funnel_handler)
 
 cmd_logger = logging.getLogger('CommandLogger')
@@ -50,6 +56,7 @@ if not cmd_logger.handlers:
         encoding="utf-8"
     )
     cmd_handler.setFormatter(logging_format)
+    Path(cmd_handler.baseFilename).chmod(0o600)
     cmd_logger.addHandler(cmd_handler)
 
 #paramiko logger
@@ -65,6 +72,7 @@ if not paramiko_logger.handlers:
         encoding="utf-8"
     )
     paramiko_handler.setFormatter(logging_format)
+    Path(paramiko_handler.baseFilename).chmod(0o600)
     paramiko_logger.addHandler(paramiko_handler)
 
 #command handler
@@ -281,7 +289,7 @@ def client_handle(client, addr, username, password, host_key):
 
     except (paramiko.SSHException, OSError) as error:
         funnel_logger.info(
-            f"SSH connection ended for {client_ip}: {error}"
+            f"SSH connection ended for {client_ip}: {error!r}"
         )
 
     except Exception:
@@ -302,6 +310,11 @@ def honeypot(address, port, username=None, password=None):
     if not KEY_PATH.exists():
         raise FileNotFoundError(
             f"SSH host key not found: {KEY_PATH}"
+        )
+
+    if KEY_PATH.stat().st_mode & 0o077:
+        raise PermissionError(
+            f"SSH host key permissions are too open. Run: chmod 600 {KEY_PATH}"
         )
 
     host_key = paramiko.RSAKey.from_private_key_file(str(KEY_PATH))
