@@ -47,44 +47,73 @@ if not creds_logger.handlers:
 def emulated_shell(channel, client_ip):
     channel.send(b'corp-gateway$ ')
     command = b""
+    previous_cr = False
+
     while True:
         char = channel.recv(1)
         if not char:
             channel.close()
             return
-        command+= char
 
-        if char==b'\r':
+        #handle ctrl+c
+        if char==b'\x03':
+            command = b""
+            channel.send(b'^C\r\ncorp-gateway$ ')
+            previous_cr = False
+            continue
+
+        #handle enter (CR or LF)
+        if char in (b'\r', b'\n'):
+            if char == b'\n' and previous_cr:
+                previous_cr = False
+                continue
+
+            previous_cr = (char == b'\r')
             current_command = command.strip()
 
             if current_command == b"exit":
                 channel.send(b"\r\nGoodbye!\r\n")
                 channel.close()
-                break
+                return
 
             elif current_command == b"pwd":
-                response = b"\r\n/usr/local\r\n"
+                response = b"/usr/local"
 
             elif current_command == b"whoami":
-                response = b"\r\nsvc-deploy\r\n"
+                response = b"svc-deploy"
 
             elif current_command == b"ls":
-                response = b'\r\ngateway.conf\r\n'
+                response = b"gateway.conf"
 
-            elif current_command == b'cat gateway.conf':
-                response = b"\r\nGo to https://pointerpointer.com/\r\n"
+            elif current_command == b"cat gateway.conf":
+                response = b"Go to https://pointerpointer.com/"
 
             else:
-                response = b"\r\n" + current_command + b"\r\n"
+                response = current_command
 
             funnel_logger.info(
                 f"Command '{current_command.decode(errors='replace')}' "
                 f"executed by {client_ip}"
             )
 
-            channel.send(response)
+            channel.send(b"\r\n" + response + b"\r\n")
             channel.send(b'corp-gateway$ ')
             command = b""
+            continue
+
+        previous_cr = False
+
+        #handle backspace and delete
+        if char in (b'\x08', b'\x7f'):
+            if command:
+                command = command[:-1]
+                channel.send(b'\b \b')
+            continue
+
+        #echo printable chars
+        if char>= b' ' and char<= b'~':
+            command+= char
+            channel.send(char)
 
 
 #SSH server + sockets
