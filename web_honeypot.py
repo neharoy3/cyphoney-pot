@@ -68,15 +68,46 @@ def web_honeypot(input_username=None, input_password=None):
     elif input_username is not None or input_password is not None:
         raise ValueError("Username and password must be provided together.")
 
+    @app.after_request
+    def add_response_headers(response):
+        response.headers["X-Powered-By"] = "PHP/8.2"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+
+        if 300<= response.status_code< 400:
+            response.headers["X-Redirect-By"] = "WordPress"
+
+        return response
+
+    @app.route('/wp-admin/')
+    @app.route('/wp-admin')
+    def wp_admin():
+        return redirect('/wp-login.php?redirect_to=/wp-admin/')
+
+    @app.route('/favicon.ico')
+    def favicon():
+        return '', 204
+
+    @app.route('/robots.txt')
+    def robots():
+        return "User-agent: *\nDisallow: /wp-admin/\n", 200, {
+            "Content-Type": "text/plain; charset=utf-8"
+        }
+
     @app.route('/')
     def index():
         return render_template('wp-admin.html')
 
+    @app.route('/wp-login.php', methods=['GET', 'POST'])
     @app.route('/wp-admin-login', methods=['POST'])
 
+    #login
     def login():
-        username = request.form.get('username', '')
-        password = request.form.get('password', '')
+        if request.method == 'GET':
+            return render_template('wp-admin.html')
+        
+        username = request.form.get('log', '')
+        password = request.form.get('pwd', '')
         ip_address = request.remote_addr
 
         authenticated = (username, password) in valid_credentials
@@ -92,7 +123,7 @@ def web_honeypot(input_username=None, input_password=None):
         if authenticated:
             return redirect("https://pointerpointer.com/")
 
-        return "Invalid username or password. Please try again!", 401
+        return render_template('wp-admin.html', login_failed=True)
 
     @app.errorhandler(Exception)
     def handle_http_error(error):
