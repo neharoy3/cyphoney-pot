@@ -5,6 +5,7 @@ from flask import Flask, render_template, request, redirect
 from pathlib import Path
 from werkzeug.exceptions import HTTPException
 import os
+import json
 
 BASE_DIR = Path(__file__).resolve().parent
 os.umask(0o077)
@@ -74,14 +75,42 @@ def web_honeypot(input_username=None, input_password=None):
     elif input_username is not None or input_password is not None:
         raise ValueError("Username and password must be provided together.")
 
-    #log every incoming HTTP request
+    #log every incoming HTTP request and capture its parameters
     @app.before_request
     def log_http_request():
+        query_params = request.args.to_dict(flat=False)
+        form_data = request.form.to_dict(flat=False)
+
+        json_data = (
+            request.get_json(silent=True)
+            if request.is_json
+            else None
+        )
+
+        query_text = json.dumps(query_params, ensure_ascii=True)
+        form_text = json.dumps(form_data, ensure_ascii=True)
+        json_text = json.dumps(json_data, ensure_ascii=True, default=str)
+
+        #limit logged payload size
+        query_truncated = len(query_text) > 4096
+        form_truncated = len(form_text) > 4096
+        json_truncated = len(json_text) > 4096
+
+        query_text = query_text[:4096]
+        form_text = form_text[:4096]
+        json_text = json_text[:4096]
+
         funnel_logger.info(
             f"HTTP request received | "
             f"IP: {request.remote_addr} | "
             f"Method: {request.method} | "
-            f"Path: {request.path}"
+            f"Path: {request.path} | "
+            f"Query params: {query_text!r} | "
+            f"Query truncated: {query_truncated} | "
+            f"Form data: {form_text!r} | "
+            f"Form truncated: {form_truncated} | "
+            f"JSON data: {json_text!r} | "
+            f"JSON truncated: {json_truncated}"
         )
 
     @app.after_request
@@ -117,7 +146,7 @@ def web_honeypot(input_username=None, input_password=None):
     @app.route('/wp-login.php', methods=['GET', 'POST'])
     @app.route('/wp-admin-login', methods=['POST'])
 
-    #login
+    #login function
     def login():
         if request.method == 'GET':
             return render_template('wp-admin.html')
@@ -131,8 +160,6 @@ def web_honeypot(input_username=None, input_password=None):
         funnel_logger.info(
             f"Login attempt | "
             f"IP: {ip_address} | "
-            f"Username: {username!r} | "
-            f"Password: {password!r} | "
             f"Result: {'SUCCESS' if authenticated else 'FAILED'}"
         )
 
