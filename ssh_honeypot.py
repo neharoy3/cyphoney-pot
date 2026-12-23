@@ -190,6 +190,7 @@ class Server(paramiko.ServerInterface):
         self.input_username = input_username
         self.input_password = input_password
         self.exec_command = None
+        self.exec_rejected = False
 
     def check_channel_request(self, kind, chanid):
         if(kind=='session'):
@@ -229,6 +230,18 @@ class Server(paramiko.ServerInterface):
         return True
 
     def check_channel_exec_request(self, channel, command):
+        if len(command)>MAX_COMMAND_LENGTH:
+            self.exec_rejected = True
+
+            cmd_logger.warning(
+                f"Rejected oversized direct command | "
+                f"Length: {len(command)} bytes | "
+                f"Source IP: {self.client_ip}"
+            )
+
+            self.event.set()
+            return True
+
         self.exec_command = command.decode(errors="replace")
 
         cmd_logger.info(
@@ -267,12 +280,12 @@ def client_handle(client, addr, username, password, host_key):
             f"No shell or exec request received from {client_ip}")
             return
 
+        if server.exec_rejected:
+            channel.send(b"Input too long. Command discarded.\r\n")
+            return
+
         if server.exec_command is not None:
             command = server.exec_command.strip()
-
-            if len(command)>MAX_COMMAND_LENGTH:
-                channel.send(b"Input too long. Command discarded.\r\n")
-                return
 
             response = handle_command(command)
 
