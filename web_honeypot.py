@@ -74,6 +74,16 @@ def web_honeypot(input_username=None, input_password=None):
     elif input_username is not None or input_password is not None:
         raise ValueError("Username and password must be provided together.")
 
+    #log every incoming HTTP request
+    @app.before_request
+    def log_http_request():
+        funnel_logger.info(
+            f"HTTP request received | "
+            f"IP: {request.remote_addr} | "
+            f"Method: {request.method} | "
+            f"Path: {request.path}"
+        )
+
     @app.after_request
     def add_response_headers(response):
         response.headers["X-Powered-By"] = "PHP/8.2"
