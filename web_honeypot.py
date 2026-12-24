@@ -1,57 +1,24 @@
 #libraries
 import logging
-from logging.handlers import RotatingFileHandler
+from log_config import get_logger, log_event
 from flask import Flask, render_template, request, redirect, g
-from pathlib import Path
 from werkzeug.exceptions import HTTPException
-import os
 import json
 import time
 import uuid
 
-BASE_DIR = Path(__file__).resolve().parent
-os.umask(0o077)
-LOG_DIR = BASE_DIR/"logs"
-LOG_DIR.mkdir(mode=0o700, exist_ok=True)
-LOG_DIR.chmod(0o700) #accessible only to the owner
-
-#logging format
-logging_format = logging.Formatter(
-    '%(asctime)s | %(levelname)s | %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
+#HTTP logger
+funnel_logger = get_logger(
+    "HTTPLogger",
+    "http_audits.jsonl"
 )
 
-#HTTP logger
-funnel_logger = logging.getLogger('HTTPLogger')
-funnel_logger.setLevel(logging.INFO)
-funnel_logger.propagate = False
-
-if not funnel_logger.handlers:
-    funnel_handler = RotatingFileHandler(
-        LOG_DIR/"http_audits.log",
-        maxBytes=1_000_000,
-        backupCount=5,
-        encoding="utf-8"
-    )
-    funnel_handler.setFormatter(logging_format)
-    Path(funnel_handler.baseFilename).chmod(0o600)
-    funnel_logger.addHandler(funnel_handler)
-
 #HTTP error logger
-http_error_logger = logging.getLogger('HTTPErrorLogger')
-http_error_logger.setLevel(logging.WARNING)
-http_error_logger.propagate = False
-
-if not http_error_logger.handlers:
-    error_handler = RotatingFileHandler(
-        LOG_DIR/"http_errors.log",
-        maxBytes=1_000_000,
-        backupCount=5,
-        encoding="utf-8"
-    )
-    error_handler.setFormatter(logging_format)
-    Path(error_handler.baseFilename).chmod(0o600)
-    http_error_logger.addHandler(error_handler)
+http_error_logger = get_logger(
+    "HTTPErrorLogger",
+    "http_errors.jsonl",
+    level=logging.WARNING
+)
 
 VALID_CREDENTIALS = {
     ("admin", "admin"),
@@ -105,18 +72,20 @@ def web_honeypot(input_username=None, input_password=None):
         form_text = form_text[:4096]
         json_text = json_text[:4096]
 
-        funnel_logger.info(
-            f"HTTP request received | "
-            f"Request ID: {g.request_id} | "
-            f"IP: {request.remote_addr} | "
-            f"Method: {request.method} | "
-            f"Path: {request.path} | "
-            f"Query params: {query_text!r} | "
-            f"Query truncated: {query_truncated} | "
-            f"Form data: {form_text!r} | "
-            f"Form truncated: {form_truncated} | "
-            f"JSON data: {json_text!r} | "
-            f"JSON truncated: {json_truncated}"
+        log_event(
+            funnel_logger,
+            logging.INFO,
+            "http_request_received",
+            request_id=g.request_id,
+            source_ip=request.remote_addr,
+            method=request.method,
+            path=request.path,
+            query_params=query_text,
+            query_truncated=query_truncated,
+            form_data=form_text,
+            form_truncated=form_truncated,
+            json_data=json_text,
+            json_truncated=json_truncated
         )
 
     @app.after_request
@@ -136,25 +105,29 @@ def web_honeypot(input_username=None, input_password=None):
         #capture client metadata
         user_agent = request.headers.get('User-Agent', 'Unknown')
         referer = request.headers.get('Referer', 'Unknown')
-        content_type = request.content_type or 'Unknown'
-        content_length = request.content_length or 0
+        content_type = response.content_type or 'Unknown'
+        content_length = response.content_length
+        if content_length is None:
+            content_length = response.calculate_content_length()
 
         #limit metadata field len
         user_agent = user_agent[:512].replace('\n','').replace('\r','')
         referer = referer[:512].replace('\n','').replace('\r','')
 
-        funnel_logger.info(
-            f"HTTP response sent | "
-            f"Request ID: {getattr(g, 'request_id', 'Unknown')} | "
-            f"IP: {request.remote_addr} | "
-            f"Method: {request.method} | "
-            f"Path: {request.path} | "
-            f"Status: {response.status_code} | "
-            f"User-Agent: {user_agent!r} | "
-            f"Referer: {referer!r} | "
-            f"Content-Type: {content_type} | "
-            f"Request Content-Length: {content_length} | "
-            f"Duration: {duration:.2f} ms"
+        log_event(
+            funnel_logger,
+            logging.INFO,
+            "http_response_sent",
+            request_id=getattr(g, 'request_id', 'Unknown'),
+            source_ip=request.remote_addr,
+            method=request.method,
+            path=request.path,
+            status_code=response.status_code,
+            user_agent=user_agent,
+            referer=referer,
+            content_type=content_type,
+            content_length=content_length,
+            duration_ms=round(duration, 2)
         )
 
         return response
@@ -192,10 +165,17 @@ def web_honeypot(input_username=None, input_password=None):
 
         authenticated = (username, password) in valid_credentials
 
-        funnel_logger.info(
-            f"Login attempt | "
-            f"IP: {ip_address} | "
-            f"Result: {'SUCCESS' if authenticated else 'FAILED'}"
+        log_event(
+            funnel_logger,
+            logging.INFO,
+            "http_login_attempt",
+            request_id = g.request_id,
+            source_ip=ip_address,
+            username=username[:256],
+            password=password[:256],
+            username_truncated=len(username)>256,
+            password_truncated=len(password)>256,
+            result="success" if authenticated else "failed"
         )
 
         if authenticated:
@@ -208,7 +188,18 @@ def web_honeypot(input_username=None, input_password=None):
         if isinstance(error, HTTPException):
             return error
         
-        http_error_logger.exception(f"HTTP application error")
+        log_event(
+            http_error_logger,
+            logging.ERROR,
+            "http_application_error",
+            request_id=getattr(g, "request_id", "Unknown"),
+            source_ip=request.remote_addr,
+            method=request.method,
+            path=request.path,
+            error_type=type(error).__name__,
+            error_message=str(error),
+            exc_info=True
+        )
         return "Internal Server Error", 500
 
     @app.errorhandler(413)
@@ -216,10 +207,16 @@ def web_honeypot(input_username=None, input_password=None):
         ip_address = request.remote_addr
         content_length = request.content_length
 
-        http_error_logger.warning(
-            f"Request too large | "
-            f"IP: {ip_address} | "
-            f"Content-Length: {content_length}"
+        log_event(
+            http_error_logger,
+            logging.WARNING,
+            "http_request_rejected",
+            request_id=getattr(g, "request_id", "Unknown"),
+            source_ip=ip_address,
+            method=request.method,
+            path=request.path,
+            content_length=content_length,
+            reason="request_too_large"
         )
 
         return "Request Entity Too Large", 413

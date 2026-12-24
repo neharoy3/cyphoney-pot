@@ -66,9 +66,10 @@ def get_logger(name, filename, level=logging.INFO):
     return logger
 
 #helper func to decide which logger, security level, event
-def log_event(logger, level, event, **fields):
+def log_event(logger, level, event, exc_info=None, **fields):
     logger.log(
         level,
         event,
-        extra={"event_data": fields}
+        extra={"event_data": fields},
+        exc_info=exc_info
     )
