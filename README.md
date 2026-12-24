@@ -1,4 +1,29 @@
-# Cyphoney-Pot
+# cyphoney-pot
+
+A Python-based SSH and HTTP honeypot designed to simulate vulnerable services, capture attacker interactions, and record activity through structured logs.
+
+## Features
+
+### SSH Honeypot
+- Paramiko-based SSH service.
+- Emulated interactive shell with simulated command responses.
+- Captures SSH authentication attempts and executed commands.
+- Global connection limit of 50 concurrent connections.
+- Per-IP connection limits with soft-threshold warnings and hard-limit rejection.
+- Connection lifecycle and error logging.
+
+### HTTP Honeypot
+- Flask-based HTTP service.
+- WordPress-style login page and common WordPress endpoints.
+- Captures HTTP requests, submitted login credentials, and response metadata.
+- Records application errors and rejected requests.
+
+### Logging and Security
+- Structured JSONL logging.
+- UTC timestamps and consistent event names.
+- Protection against event data overriding reserved log fields.
+- Log rotation at 10 MB with 10 backup files.
+- Restricted log directory and file permissions.
 
 ## Getting Started
 
@@ -22,7 +47,18 @@ source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 4. View Available Arguments
+### 4. Generate the SSH Host Key
+
+The SSH honeypot requires a private host key named `server.key` in the project root.
+
+```bash
+ssh-keygen -t rsa -b 3072 -N "" -f server.key
+chmod 600 server.key
+```
+
+The private key is ignored by Git and must not be committed.
+
+### 5. View Available Arguments
 
 ```bash
 python cyphoney.py --help
@@ -146,23 +182,29 @@ curl -i -X POST http://127.0.0.1:5000/wp-login.php \
 
 ## Monitoring Logs
 
-Monitor the log files using:
+Cyphoney-Pot stores activity in JSON Lines (`.jsonl`) files under the `logs/` directory.
+
+| Log file | Description |
+|---|---|
+| `audits.jsonl` | SSH connection and session events |
+| `cmd_audits.jsonl` | SSH commands submitted by clients |
+| `ssh_errors.jsonl` | SSH and Paramiko warnings/errors |
+| `http_audits.jsonl` | HTTP requests, responses, and login attempts |
+| `http_errors.jsonl` | HTTP application errors |
+
+Monitor logs in real time:
 
 ```bash
-tail -f logs/audits.log
-tail -f logs/cmd_audits.log
-tail -f logs/ssh_errors.log
-tail -f logs/http_audits.log
-tail -f logs/http_errors.log
+tail -f logs/audits.jsonl
+tail -f logs/cmd_audits.jsonl
+tail -f logs/ssh_errors.jsonl
+tail -f logs/http_audits.jsonl
+tail -f logs/http_errors.jsonl
 ```
 
-## Running Tests
+Each JSONL line represents an individual structured log event, making the files suitable for filtering and further analysis.
 
-Execute the test suite using:
-
-```bash
-python -m pytest -v
-```
+Log rotation is configured for a maximum size of 10 MB per file, retaining 10 backups.
 
 ## Stopping the Honeypot
 
@@ -173,7 +215,17 @@ Press `Ctrl + C` in the terminal running the honeypot.
 Stop the honeypot first, then execute:
 
 ```bash
-rm -f logs/*.log
+rm -f logs/*.jsonl
 ```
 
 Log files are recreated when logging starts again.
+
+## Security Considerations
+
+- Run the honeypot only on systems and networks you are authorized to use.
+- Binding to `0.0.0.0` makes the service reachable through available network interfaces. Do not expose it casually.
+- Run the honeypot in an isolated environment, preferably a dedicated VM.
+- Do not run it with unnecessary privileges.
+- Logs may contain submitted passwords, usernames, IP addresses, and other attacker-provided data. Restrict access and establish a retention policy.
+- Never reuse credentials captured by the honeypot.
+- Never execute attacker-submitted commands or treat captured input as trusted data.
