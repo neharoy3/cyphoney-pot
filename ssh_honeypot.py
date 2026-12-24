@@ -1,6 +1,6 @@
 #libraries
 import logging
-from logging.handlers import RotatingFileHandler
+from log_config import get_logger, log_event
 import socket
 import paramiko
 import threading
@@ -9,10 +9,6 @@ import os
 import uuid
 
 #constants
-logging_format = logging.Formatter(
-    '%(asctime)s | %(levelname)s | %(message)s',
-    datefmt='%Y-%m-%d %H:%M:%S'
-)
 SSH_BANNER = "SSH-2.0-Cyphny_1.0"
 MAX_CONNECTIONS = 50
 connection_semaphore = threading.BoundedSemaphore(MAX_CONNECTIONS)
@@ -25,56 +21,23 @@ os.umask(0o077)
 
 KEY_PATH = BASE_DIR/"server.key"
 
-#loggers & logging files
-LOG_DIR = BASE_DIR/"logs"
-LOG_DIR.mkdir(mode=0o700, exist_ok=True)
-LOG_DIR.chmod(0o700)
+#SSH loggers
+funnel_logger = get_logger(
+    "FunnelLogger",
+    "audits.jsonl"
+)
 
-funnel_logger = logging.getLogger('FunnelLogger')
-funnel_logger.setLevel(logging.INFO)
-funnel_logger.propagate = False
+cmd_logger = get_logger(
+    "CommandLogger",
+    "cmd_audits.jsonl"
 
-if not funnel_logger.handlers:
-    funnel_handler = RotatingFileHandler(
-        LOG_DIR/"audits.log",
-        maxBytes=1_000_000,
-        backupCount=5,
-        encoding="utf-8"
-    )
-    funnel_handler.setFormatter(logging_format)
-    Path(funnel_handler.baseFilename).chmod(0o600)
-    funnel_logger.addHandler(funnel_handler)
+)
 
-cmd_logger = logging.getLogger('CommandLogger')
-cmd_logger.setLevel(logging.INFO)
-cmd_logger.propagate = False
-
-if not cmd_logger.handlers:
-    cmd_handler = RotatingFileHandler(
-        LOG_DIR/"cmd_audits.log",
-        maxBytes=1_000_000,
-        backupCount=5,
-        encoding="utf-8"
-    )
-    cmd_handler.setFormatter(logging_format)
-    Path(cmd_handler.baseFilename).chmod(0o600)
-    cmd_logger.addHandler(cmd_handler)
-
-#paramiko logger
-paramiko_logger = logging.getLogger("paramiko")
-paramiko_logger.setLevel(logging.WARNING)
-paramiko_logger.propagate = False
-
-if not paramiko_logger.handlers:
-    paramiko_handler = RotatingFileHandler(
-        LOG_DIR/"ssh_errors.log",
-        maxBytes=1_000_000,
-        backupCount=5,
-        encoding="utf-8"
-    )
-    paramiko_handler.setFormatter(logging_format)
-    Path(paramiko_handler.baseFilename).chmod(0o600)
-    paramiko_logger.addHandler(paramiko_handler)
+paramiko_logger = get_logger(
+    "paramiko",
+    "ssh_errors.jsonl",
+    level = logging.WARNING
+)
 
 #command handler
 def handle_command(command):
@@ -102,11 +65,14 @@ def emulated_shell(channel, server):
         try:
             char = channel.recv(1)
         except socket.timeout:
-            funnel_logger.info(
-                f"Idle connection timed out | "
-                f"Session ID: {session_id} | "
-                f"IP: {client_ip}"
-            )
+            log_event(
+            funnel_logger,
+            logging.WARNING,
+            "ssh_session_timeout",
+            session_id=session_id,
+            ip=client_ip,
+            reason="idle_timeout"
+        )
             channel.send(b"\r\nSession timed out due to inactivity.\r\n")
             channel.close()
             return
@@ -142,12 +108,15 @@ def emulated_shell(channel, server):
             if current_command:
                 sequence = server.next_command_sequence()
 
-                cmd_logger.info(
-                    f"Session ID: {session_id} | "
-                    f"Sequence: {sequence} | "
-                    f"Command: {current_command.decode(errors='replace')!r} | "
-                    f"Source IP: {client_ip} | "
-                    f"Execution type: interactive"
+                log_event(
+                    cmd_logger,
+                    logging.INFO,
+                    "ssh_command",
+                    session_id=session_id,
+                    sequence=sequence,
+                    command=current_command.decode(errors="replace"),
+                    source_ip=client_ip,
+                    execution_type="interactive"
                 )
 
             if current_command == b"exit":
@@ -185,6 +154,18 @@ def emulated_shell(channel, server):
                 command+= char
                 channel.send(char)
             else:
+                sequence = server.next_command_sequence()
+                log_event(
+                    cmd_logger,
+                    logging.WARNING,
+                    "ssh_command_rejected",
+                    session_id=session_id,
+                    sequence=sequence,
+                    reason="command_too_long",
+                    command_length=len(command) + 1,
+                    source_ip=client_ip,
+                    execution_type="interactive"
+                )
                 channel.send(b'\r\nInput too long. Command discarded.\r\n')
                 command = b""
                 discard_input = True
@@ -231,15 +212,17 @@ class Server(paramiko.ServerInterface):
         logged_username = username[:256]
         logged_password = password[:256]
 
-        funnel_logger.info(
-            f"Authentication attempt | "
-            f"Session ID: {self.session_id} | "
-            f"IP: {self.client_ip} | "
-            f"Username: {logged_username!r} | "
-            f"Username truncated: {len(username) > 256} | "
-            f"Password: {logged_password!r} | "
-            f"Password truncated: {len(password) > 256} | "
-            f"Result: {'SUCCESS' if authenticated else 'FAILED'}"
+        log_event(
+            funnel_logger,
+            logging.INFO,
+            "ssh_authentication_attempt",
+            session_id=self.session_id,
+            ip=self.client_ip,
+            username=logged_username,
+            username_truncated=len(username)>256,
+            password=logged_password,
+            password_truncated=len(password)>256,
+            result="SUCCESS" if authenticated else "FAILED"
         )
 
         return (
@@ -260,12 +243,16 @@ class Server(paramiko.ServerInterface):
             self.exec_rejected = True
             sequence = self.next_command_sequence()
 
-            cmd_logger.warning(
-                f"Session ID: {self.session_id} | "
-                f"Sequence: {sequence} | "
-                f"Rejected oversized direct command | "
-                f"Length: {len(command)} bytes | "
-                f"Source IP: {self.client_ip}"
+            log_event(
+                cmd_logger,
+                logging.WARNING,
+                "ssh_command_rejected",
+                session_id=self.session_id,
+                sequence=sequence,
+                reason="command_too_long",
+                command_length=len(command),
+                source_ip=self.client_ip,
+                execution_type="direct"
             )
 
             self.event.set()
@@ -274,12 +261,15 @@ class Server(paramiko.ServerInterface):
         self.exec_command = command.decode(errors="replace")
         sequence = self.next_command_sequence()
 
-        cmd_logger.info(
-            f"Session ID: {self.session_id} | "
-            f"Sequence: {sequence} | "
-            f"Command: {self.exec_command!r} | "
-            f"Source IP: {self.client_ip} | "
-            f"Execution type: direct"
+        log_event(
+            cmd_logger,
+            logging.INFO,
+            "ssh_command",
+            session_id=self.session_id,
+            sequence=sequence,
+            command=self.exec_command,
+            source_ip=self.client_ip,
+            execution_type="direct"
         )
 
         self.event.set()
@@ -290,10 +280,13 @@ def client_handle(client, addr, username, password, host_key):
     client_ip = addr[0]
     session_id = str(uuid.uuid4())
     print(f"[+] SSH connection from {client_ip}")
-    funnel_logger.info(
-        f"SSH connection established | "
-        f"Session ID: {session_id} | "
-        f"IP: {client_ip}"
+
+    log_event(
+        funnel_logger,
+        logging.INFO,
+        "ssh_connection_established",
+        session_id=session_id,
+        ip=client_ip
     )
 
     transport = None
@@ -313,26 +306,32 @@ def client_handle(client, addr, username, password, host_key):
         #capture SSH client identification
         client_banner = transport.remote_version or "Unknown"
 
-        funnel_logger.info(
-            f"SSH client identified | "
-            f"Session ID: {session_id} | "
-            f"IP: {client_ip} | "
-            f"Client banner: {client_banner!r}"
+        log_event(
+            funnel_logger,
+            logging.INFO,
+            "ssh_client_identified",
+            session_id=session_id,
+            ip=client_ip,
+            client_banner=client_banner
         )
 
         if channel is None:
-            funnel_logger.info(
-                f"No channel opened | "
-                f"Session ID: {session_id} | "
-                f"IP: {client_ip}"
+            log_event(
+                funnel_logger,
+                logging.WARNING,
+                "ssh_channel_not_opened",
+                session_id=session_id,
+                ip=client_ip
             )
             return
 
         if not server.event.wait(10):
-            funnel_logger.info(
-                f"No shell or exec request received | "
-                f"Session ID: {session_id} | "
-                f"IP: {client_ip}"
+            log_event(
+                funnel_logger,
+                logging.WARNING,
+                "ssh_no_shell_or_exec_request",
+                session_id=session_id,
+                ip=client_ip
             )
             return
 
@@ -357,22 +356,34 @@ def client_handle(client, addr, username, password, host_key):
             emulated_shell(channel, server)
 
     except (paramiko.SSHException, OSError) as error:
-        funnel_logger.info(
-            f"SSH error | Session ID: {session_id} | "
-            f"SSH connection ended for {client_ip}: {error!r}"
+        log_event(
+            funnel_logger,
+            logging.ERROR,
+            "ssh_error",
+            session_id=session_id,
+            ip=client_ip,
+            error_type=type(error).__name__,
+            error=str(error)
         )
 
-    except Exception:
-        funnel_logger.exception(
-            f"SSH error | Session ID: {session_id} | "
-            f"Unexpected error while handling {client_ip}"
+    except Exception as error:
+        log_event(
+            funnel_logger,
+            logging.ERROR,
+            "ssh_unexpected_error",
+            session_id=session_id,
+            ip=client_ip,
+            error_type=type(error).__name__,
+            error=str(error)
         )
 
     finally:
-        funnel_logger.info(
-            f"SSH connection closed | "
-            f"Session ID: {session_id} | "
-            f"IP: {client_ip}"
+        log_event(
+            funnel_logger,
+            logging.INFO,
+            "ssh_connection_closed",
+            session_id=session_id,
+            ip=client_ip
         )
 
         if channel is not None:
@@ -410,7 +421,13 @@ def honeypot(address, port, username=None, password=None):
 
             #check available connection slots
             if not connection_semaphore.acquire(blocking=False):
-                funnel_logger.warning(f"Connection limit reached. Rejected {addr[0]}")
+                log_event(
+                    funnel_logger,
+                    logging.WARNING,
+                    "ssh_connection_rejected",
+                    ip=addr[0],
+                    reason="connection_limit_reached"
+                )
                 client.close()
                 continue
 
