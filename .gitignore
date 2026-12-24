@@ -35,4 +35,6 @@ Thumbs.db
 # Testing and coverage
 .pytest_cache/
 .coverage
-htmlcov/
+htmlcov/tests/
+
+/tests/
