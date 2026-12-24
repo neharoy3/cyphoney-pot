@@ -11,7 +11,14 @@ import uuid
 #constants
 SSH_BANNER = "SSH-2.0-Cyphny_1.0"
 MAX_CONNECTIONS = 50
+PER_IP_SOFT_LIMIT = 10
+PER_IP_HARD_LIMIT = 20
 connection_semaphore = threading.BoundedSemaphore(MAX_CONNECTIONS)
+
+#tracks currently active connections from each IP
+active_connections = {}
+connection_lock = threading.Lock()
+
 MAX_COMMAND_LENGTH = 1024
 IDLE_TIMEOUT = 300
 
@@ -38,6 +45,41 @@ paramiko_logger = get_logger(
     "ssh_errors.jsonl",
     level = logging.WARNING
 )
+
+#connection management funcs
+def acquire_connection_slot(client_ip):
+    """
+    Reserve a global and per-IP connection slot.
+
+    Returns:
+        (accepted, reason, active_count)
+    """
+    with connection_lock:
+        current_count = active_connections.get(client_ip, 0)
+
+        if current_count>=PER_IP_HARD_LIMIT:
+            return False, "per_ip_limit_reached", current_count
+
+        if not connection_semaphore.acquire(blocking=False):
+            return False, "global_limit_reached", current_count
+
+        active_connections[client_ip] = current_count+1
+        new_count = current_count+1
+
+        return True, None, new_count
+
+
+def release_connection_slot(client_ip):
+    """Release the global slot and update per-IP tracking."""
+    with connection_lock:
+        current_count = active_connections.get(client_ip, 0)
+
+        if current_count<=1:
+            active_connections.pop(client_ip, None)
+        else:
+            active_connections[client_ip] = current_count-1
+
+        connection_semaphore.release()
 
 #command handler
 def handle_command(command):
@@ -281,18 +323,18 @@ def client_handle(client, addr, username, password, host_key):
     session_id = str(uuid.uuid4())
     print(f"[+] SSH connection from {client_ip}")
 
-    log_event(
-        funnel_logger,
-        logging.INFO,
-        "ssh_connection_established",
-        session_id=session_id,
-        ip=client_ip
-    )
-
     transport = None
     channel = None
 
     try:
+        log_event(
+            funnel_logger,
+            logging.INFO,
+            "ssh_connection_established",
+            session_id=session_id,
+            ip=client_ip
+        )
+
         client.settimeout(30)
         transport = paramiko.Transport(client)
         transport.local_version = SSH_BANNER
@@ -378,20 +420,27 @@ def client_handle(client, addr, username, password, host_key):
         )
 
     finally:
-        log_event(
-            funnel_logger,
-            logging.INFO,
-            "ssh_connection_closed",
-            session_id=session_id,
-            ip=client_ip
-        )
-
-        if channel is not None:
-            channel.close()
-        if transport is not None:
-            transport.close()
-        client.close()
-        connection_semaphore.release()
+        try:
+            log_event(
+                funnel_logger,
+                logging.INFO,
+                "ssh_connection_closed",
+                session_id=session_id,
+                ip=client_ip
+            )
+        finally:
+            try:
+                if channel is not None:
+                    channel.close()
+            finally:
+                try:
+                    if transport is not None:
+                        transport.close()
+                finally:
+                    try:
+                        client.close()
+                    finally:
+                        release_connection_slot(client_ip)
 
 #SSH-based honeypot
 def honeypot(address, port, username=None, password=None):
@@ -419,29 +468,48 @@ def honeypot(address, port, username=None, password=None):
         while True:
             client, addr = socks.accept()
 
-            #check available connection slots
-            if not connection_semaphore.acquire(blocking=False):
+            #check global and per-ip connection limits
+            accepted, reason, active_count = acquire_connection_slot(addr[0])
+
+            if not accepted:
                 log_event(
                     funnel_logger,
                     logging.WARNING,
                     "ssh_connection_rejected",
                     ip=addr[0],
-                    reason="connection_limit_reached"
+                    reason=reason,
+                    active_connections=active_count,
+                    per_ip_limit=PER_IP_HARD_LIMIT,
+                    global_limit=MAX_CONNECTIONS
                 )
+
                 client.close()
                 continue
 
-            ssh_honeypot_thread = threading.Thread(
-                target=client_handle,
-                args=(client, addr, username, password, host_key),
-                daemon=True
-            )
-
             try:
+                if active_count == PER_IP_SOFT_LIMIT+1:
+                        log_event(
+                            funnel_logger,
+                            logging.WARNING,
+                            "ssh_connection_threshold_exceeded",
+                            ip=addr[0],
+                            active_connections=active_count,
+                            threshold=PER_IP_SOFT_LIMIT
+                        )
+
+                ssh_honeypot_thread = threading.Thread(
+                    target=client_handle,
+                    args=(client, addr, username, password, host_key),
+                    daemon=True
+                )
                 ssh_honeypot_thread.start()
             except Exception:
-                connection_semaphore.release()
-                client.close()
+                release_connection_slot(addr[0])
+                try:
+                    client.close()
+                except Exception:
+                    # Preserve the thread-start/logging exception.
+                    pass
                 raise
 
     finally:

@@ -26,7 +26,11 @@ class JSONFormatter(logging.Formatter):
         }
 
         event_data = getattr(record, "event_data", {})
-        log_entry.update(event_data)
+        reserved_fields = {"timestamp", "level", "event", "exception"}
+
+        for key, value in event_data.items():
+            if key not in reserved_fields:
+                log_entry[key]=value
 
         if record.exc_info:
             log_entry["exception"] = self.formatException(
@@ -55,8 +59,8 @@ def get_logger(name, filename, level=logging.INFO):
     if not logger.handlers:
         handler = SecureRotatingFileHandler(
             LOG_DIR / filename,
-            maxBytes=1_000_000,
-            backupCount=5,
+            maxBytes=10*1024*1024,
+            backupCount=10,
             encoding="utf-8"
         )
 
